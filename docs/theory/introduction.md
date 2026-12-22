@@ -43,13 +43,14 @@ The well architecture can be defined in a flexible way, using the pywellresult p
 ##  Doublet flow performance
 
 Achievable flow rates  are calculated with the [AEM model](aemmodel\aem_model.md) in pyfastwell. The AEM model calculates the well inflow performance based on the well architecture, reservoir properties, and fluid properties.
-The coldfront evolution in the reservoir is calculated based on a finite difference solution, taking into account the flow rate, reservoir properties, and thermal properties of the fluid.
+The coldfront evolution in the reservoir is calculated with streamline time-of-flight tracing (Datta-Gupta & King, 2007) in the analytic velocity field of the well segments, taking into account the flow rate, reservoir properties, and thermal properties of the fluid.
 The [AEM model](aemmodel\aem_model.md)  section provides more details on the AEM implementation in pyfastwell.
 and has been extensively benchmarked against semi-analytical and numerical models as described in the [AEM benchmark](aemmodel/aem_benchmark.md) section.
 
 ##  Doublet  coldfront evolution
 
-The coldfront evolution in the reservoir is calculated based on a finite difference solution, taking into account the flow rate, reservoir properties, and thermal properties of the fluid.
+The coldfront evolution in the reservoir is calculated with streamline time-of-flight tracing (Datta-Gupta & King, 2007), taking into account the flow rate, reservoir properties, and thermal properties of the fluid.
+A legacy grid-based Runge-Kutta tracer is kept for comparison.
 the coldfront evolution is described in [coldfront evolution](coldfront.md).
 
 ## Geothermal Resources
