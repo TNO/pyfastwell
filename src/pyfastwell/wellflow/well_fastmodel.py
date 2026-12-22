@@ -389,7 +389,8 @@ class WellFastModel:
 
     def run_coldfront(self, simyears: float, rockdens: float = 2700.0, rockcap: float = 1000.0, porosity: float = 0.21,
                       loadhours=8760,  maxlength: float  = 20, gridrange: float = 2000,  ncell:int = 200,
-                      method: str = 'dgk', times: Optional[list] = None) -> ColdfrontDGK | Coldfront:
+                      method: str = 'dgk', times: Optional[list] = None,
+                      launch: str = 'hull') -> ColdfrontDGK | Coldfront:
         """
         Run the cold front model for the well model.
         This method will create a cold front instance and run the cold front model for the specified number of years.
@@ -425,6 +426,10 @@ class WellFastModel:
         times : Times in years at which the cold front is stored (only for 'dgk'),
                 defaults to 5 equidistant times up to simyears
 
+        launch : Launch contour of the streamlines (only for 'dgk'): 'hull' (default) the convex hull
+                 around the injector legs, avoiding sharp drainage divides between multilateral legs,
+                 or 'buffer' a contour at 1 m around the injector legs
+
         Returns:
         -------
         the cold front instance (also stored as self.coldfront)
@@ -439,7 +444,7 @@ class WellFastModel:
                                                        tinj=self.injection_temperature, salinity=salinity,
                                                        rockdens=rockdens, rockcap=rockcap, porosity=porosity,
                                                        simyears=simyears, times=times, loadhours=loadhours,
-                                                       maxlength=maxlength)
+                                                       maxlength=maxlength, launch=launch)
         elif method == 'rk':
             self.coldfront = Coldfront (wellres=self.wi_tno, flowrate=flowrate,
                                   tres=self.production_temperature, tinj=self.injection_temperature,

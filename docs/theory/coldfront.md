@@ -31,10 +31,12 @@ fastmodel.plot_coldfront(outdir='output')
 The default cold front tracer follows the streamline and time-of-flight approach of Datta-Gupta & King (2007), and does not use a velocity grid:
 
 - The Darcy flux is evaluated analytically from the well segments. Vertical segments are point sources and segments with a horizontal projection are uniform line sources.
-- Streamlines are launched from a small contour (radius `r0`) around the injectors. They are integrated with the thermal time-of-flight $\tau$ as independent variable, $d\mathbf{x}/d\tau = \lambda \mathbf{u}$, where the time-of-flight along a streamline is $\tau(s) = \int_0^s ds' / (\lambda |\mathbf{u}(s')|)$.
+- Streamlines are launched from a contour around the injectors. They are integrated with the thermal time-of-flight $\tau$ as independent variable, $d\mathbf{x}/d\tau = \lambda \mathbf{u}$, where the time-of-flight along a streamline is $\tau(s) = \int_0^s ds' / (\lambda |\mathbf{u}(s')|)$. All streamlines start at $\tau_0 = A H / (\lambda Q)$, the time at which the injected volume $Q$ fills the launch contour of area $A$ (reservoir thickness $H$).
+- By default (`launch='hull'`) the launch contour is the convex hull of the injector legs, enlarged by `r0` = 1 m. This avoids the stagnation points and sharp drainage divides between the legs of multilateral wells. The region inside the hull is assumed to be cooled at $\tau_0$, e.g. 1.2 years for the 3-legged multilateral at 400 m³/h (Figure 3). For vertical and single horizontal wells the hull is identical to the contour at `r0` around the injector. If a producer lies within the hull, separate hulls are used per injector. With `launch='buffer'` the streamlines are launched directly from the contour at `r0` around the injector legs.
 - All streamlines are integrated together in one vectorised adaptive Dormand-Prince 8(5,3) scheme, DOP853 (Prince & Dormand, 1981; Hairer et al., 1993), each with its own step size. The coefficients are taken from SciPy (Virtanen et al., 2020). Steps land exactly on the requested output times. At other times, the position is obtained by cubic Hermite interpolation between integration points, using the positions and velocities at both ends of the step (Hairer et al., 1993; Shampine, 1985).
 - The cold front at time $t$ is the iso-line $\tau = t$, so fronts at several times (argument `times`) come from a single trace. Streamlines are added adaptively wherever neighbouring front points are more than `maxlength` apart. After thermal breakthrough, streamlines that have reached a producer contribute the producer location to the front.
-- `breakthrough_years` gives the earliest arrival of the cold front at a producer, and `time_of_flight(x, y)` computes the forward time-of-flight at arbitrary points by tracing upstream to the injectors.
+- With `launch='buffer'`, stagnation points occur between the legs of multilateral wells, and fluid injected by one leg can flow through a neighbouring leg (line sources). Streamlines launched on either side of a dividing streamline end up far apart, however close their launch points are. Where neighbouring streamlines launched less than $10^{-5}$ of the contour length apart still have front points more than `maxlength` apart, the cooled region is not closed with a straight chord between the front points. Instead it is bounded by the two streamline paths, which follow the dividing streamline. The cooled region is then the union of the regions swept by each connected group of streamlines (bounded by its outer streamline paths, its front points and the launch contour). Narrow uncooled slivers of native brine can remain along the dividing streamlines.
+- `breakthrough_years` gives the earliest arrival of the cold front at a producer, and `time_of_flight(x, y)` computes the forward time-of-flight at arbitrary points by tracing upstream to the launch contour.
 
 The method only uses published, well-established algorithms: streamline time-of-flight (Datta-Gupta & King, 2007), Dormand-Prince Runge-Kutta integration (Dormand & Prince, 1980; Prince & Dormand, 1981) and Hermite interpolation.
 
@@ -55,7 +57,7 @@ For the DC1D doublet (Figure 1) both methods agree within 0.5% in cooled area at
 | DC1D vertical doublet, 100 years | 0.8-2.3 s | 0.19 s |
 | vertical doublet, 30 years | 0.2-0.4 s | 0.10 s |
 | horizontal doublet, 30 years | 0.5-0.6 s | 0.24 s |
-| multilateral doublet with 3 legs, 30 years | 0.5-0.6 s | 0.96 s |
+| multilateral doublet with 3 legs, 30 years | 0.5-0.6 s | 0.06 s (`launch='buffer'`: 0.44 s) |
 
 ## Cold front tracking for a vertical well doublet
 
@@ -68,7 +70,7 @@ It is based on the benchmark case described in the [AEM benchmark](aemmodel/aem_
 
 An example of cold front tracking for a multi-lateral well doublet is shown in the figure below.
 
-![Figure 3](../images/inputsMultilateral3legsDetailed_coldfront.png) *FIGURE 3: Cold front evolution in the reservoir for a multi-lateral well doublet with 3 legs, at 5 equidistant times up to 30 years. This figure can be reproduced with the corresponding unittest in test_fastmodel.py for the well trajectory input from inputsMultilateral3legsDetailed.yml*
+![Figure 3](../images/inputsMultilateral3legsDetailed_coldfront.png) *FIGURE 3: Cold front evolution in the reservoir for a multi-lateral well doublet with 3 legs, at 5 equidistant times up to 30 years, with streamlines launched from the convex hull around the injector legs (default). This figure can be reproduced with the corresponding unittest in test_fastmodel.py for the well trajectory input from inputsMultilateral3legsDetailed.yml*
 
 ## Cold front tracking for a horizontal well doublet
 

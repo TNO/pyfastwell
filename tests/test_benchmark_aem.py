@@ -106,6 +106,14 @@ class MyTestCase(unittest.TestCase):
         self.assertAlmostEqual(dpw_dc1d[0], 35.9, delta=1)
         self.assertAlmostEqual(-dpw_dc1d[1], 24.7, delta=1)
 
+        plt.rcParams.update({
+            "axes.titlesize": 16,
+            "axes.labelsize": 14,
+            "xtick.labelsize": 12,
+            "ytick.labelsize": 12,
+            "legend.fontsize": 12,
+        })
+
         fig, axes = plt.subplots(1, 1, figsize=(10,10))
         plt.xlabel('distance [m]')
         plt.ylabel('dp [bar]')

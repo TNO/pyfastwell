@@ -56,6 +56,7 @@ import shapely
 from scipy.integrate import DOP853
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
+from shapely.plotting import patch_from_polygon
 from shapely.validation import make_valid
 
 import pywellgeo.well_data.water_properties as watprop
@@ -219,17 +220,27 @@ class _Streamline:
     def end(self) -> np.ndarray:
         return np.array([self.z[-1].real, self.z[-1].imag])
 
-    def position(self, tau: float) -> np.ndarray:
+    def zpos(self, tau: float) -> complex:
         t = self.t
         if tau <= t[0] or len(t) == 1:
-            zc = self.z[0]
-        elif tau >= t[-1]:
-            zc = self.z[-1]
-        else:
-            i = min(np.searchsorted(t, tau, side='right') - 1, len(t) - 2)
-            h = t[i + 1] - t[i]
-            zc = _hermite(self.z[i], self.f[i], self.z[i + 1], self.f[i + 1], h, (tau - t[i]) / h)
+            return self.z[0]
+        if tau >= t[-1]:
+            return self.z[-1]
+        i = min(np.searchsorted(t, tau, side='right') - 1, len(t) - 2)
+        h = t[i + 1] - t[i]
+        return _hermite(self.z[i], self.f[i], self.z[i + 1], self.f[i + 1], h, (tau - t[i]) / h)
+
+    def position(self, tau: float) -> np.ndarray:
+        zc = self.zpos(tau)
         return np.array([zc.real, zc.imag])
+
+    def path_until(self, tau: float) -> np.ndarray:
+        """Complex path nodes from the launch point up to time tau (end point interpolated)."""
+        k = np.searchsorted(self.t, tau, side='right')
+        zp = self.z[:max(k, 1)]
+        if 0 < k < len(self.t):
+            zp = np.append(zp, self.zpos(tau))
+        return zp
 
 
 class ColdfrontDGK:
@@ -244,6 +255,7 @@ class ColdfrontDGK:
         loadhours: float = 8760,
         maxlength: float = 20,
         r0: float = 1.0,
+        launch: str = 'hull',
         nseed: int = 72,
         max_refine: int = 12,
         max_streamlines: int = 5000,
@@ -276,6 +288,12 @@ class ColdfrontDGK:
         r0 : Radius in m of the launch contour around the injectors, and capture radius of the
              producers.
 
+        launch : Launch contour of the streamlines. 'hull' (default) uses the convex hull of the
+                 injector contour (radius r0 around all injector legs), which avoids the stagnation
+                 points and sharp drainage divides between the legs of multilateral wells. The hull
+                 is assumed cooled at the time the injected volume fills it. 'buffer' launches
+                 directly from the contour at radius r0 around the injector legs.
+
         nseed : Initial number of streamlines per injector contour.
 
         max_refine : Maximum number of refinement passes.
@@ -297,7 +315,9 @@ class ColdfrontDGK:
         self.simyears = simyears
         self.loadhours = loadhours
         self.maxlength = maxlength
+        self.split_ds = 1e-5
         self.r0 = r0
+        self.launch = launch
         self.rtol = rtol
         self.atol = atol
         self.verbose = verbose
@@ -436,17 +456,30 @@ class ColdfrontDGK:
 
     # ------------------------------------------------------------------ launch contours
 
+    @staticmethod
+    def _seg_geom(z1, z2):
+        if z1 == z2:
+            return Point(z1.real, z1.imag)
+        return LineString([(z1.real, z1.imag), (z2.real, z2.imag)])
+
     def _set_contours(self):
-        geoms = []
-        for z1, z2, q in zip(self._ez1, self._ez2, self._eq):
-            if q <= 0:
-                continue
-            if z1 == z2:
-                geoms.append(Point(z1.real, z1.imag).buffer(self.r0, quad_segs=64))
-            else:
-                geoms.append(LineString([(z1.real, z1.imag), (z2.real, z2.imag)]).buffer(self.r0, quad_segs=64))
+        geoms = [self._seg_geom(z1, z2).buffer(self.r0, quad_segs=64)
+                 for z1, z2, q in zip(self._ez1, self._ez2, self._eq) if q > 0]
         union = unary_union(geoms)
         polys = list(union.geoms) if union.geom_type == 'MultiPolygon' else [union]
+        if self.launch == 'hull':
+            prod = unary_union([self._seg_geom(z1, z2).buffer(self.r0)
+                                for z1, z2, q in zip(self._ez1, self._ez2, self._eq) if q < 0])
+            hull = union.convex_hull
+            if prod.is_empty or not hull.intersects(prod):
+                polys = [hull]
+            else:
+                # producer inside the overall hull: hull per connected injector, unless it contains a producer
+                hulls = [p.convex_hull if not p.convex_hull.intersects(prod) else p for p in polys]
+                merged = unary_union(hulls)
+                polys = list(merged.geoms) if merged.geom_type == 'MultiPolygon' else [merged]
+        elif self.launch != 'buffer':
+            raise ValueError(f"Unknown launch contour '{self.launch}', use 'hull' or 'buffer'")
         self.contours = []
         for pol in polys:
             pol = Polygon(pol.exterior)
@@ -462,11 +495,12 @@ class ColdfrontDGK:
 
     # ------------------------------------------------------------------ streamline tracing
 
-    def _integrate(self, z0, t0, sign, sink_mask, tout, maxiter=200000):
+    def _integrate(self, z0, t0, sign, sink_mask, tout, maxiter=200000, inside=None):
         """
         Vectorized adaptive DOP853 integration of dz/dtau = sign * lam * u(z) for all start points z0,
         each with its own step size. Steps are aligned with the output times tout (sorted, last is the
-        end time). Integration stops when a point gets within r0 of an element in sink_mask.
+        end time). Integration stops when a point gets within r0 of an element in sink_mask, or, if
+        given, when inside(z) is True.
 
         Returns
         -------
@@ -487,6 +521,13 @@ class ColdfrontDGK:
 
         def sink_dist(zz):
             return _seg_distance(zz, sz1, sz2).min(axis=1)
+
+        if inside is None:
+            def inside(zz):
+                return sink_dist(zz) < r0
+            has_sink = len(sz1) > 0
+        else:
+            has_sink = True
 
         t = np.broadcast_to(np.asarray(t0, dtype=float), (n,)).copy()
         z = np.asarray(z0, dtype=complex).copy()
@@ -533,7 +574,7 @@ class ColdfrontDGK:
             told, zold, fold, hs = ta[acc], za[acc], fa[acc], hc[acc]
             zn, fn, hitk = znew[acc], fnew[acc], hit[acc]
             tn = np.where(hitk, tout[iout[ia]], told + hs)
-            cap = sink_dist(zn) < r0 if len(sz1) else np.zeros(len(ia), dtype=bool)
+            cap = inside(zn) if has_sink else np.zeros(len(ia), dtype=bool)
             if cap.any():
                 # first crossing of the capture radius within the step (cubic Hermite + bisection)
                 c = np.flatnonzero(cap)
@@ -541,9 +582,9 @@ class ColdfrontDGK:
                 hi = np.ones(len(c))
                 for _ in range(50):
                     mid = 0.5 * (lo + hi)
-                    inside = sink_dist(_hermite(zold[c], fold[c], zn[c], fn[c], hs[c], mid)) < r0
-                    hi = np.where(inside, mid, hi)
-                    lo = np.where(inside, lo, mid)
+                    inside_mid = inside(_hermite(zold[c], fold[c], zn[c], fn[c], hs[c], mid))
+                    hi = np.where(inside_mid, mid, hi)
+                    lo = np.where(inside_mid, lo, mid)
                 zn[c] = _hermite(zold[c], fold[c], zn[c], fn[c], hs[c], hi)
                 with np.errstate(all='ignore'):
                     fn[c] = rhs(zn[c])
@@ -651,10 +692,36 @@ class ColdfrontDGK:
         pols = []
         for cont, lines in zip(self.contours, self.streamlines):
             pols.append(cont['polygon'])
-            pts = self._front_points(lines, tau)
-            if len(pts) >= 3:
-                g = make_valid(Polygon(pts))
-                pols.extend(p for p in getattr(g, 'geoms', [g]) if p.geom_type in ('Polygon', 'MultiPolygon'))
+            n = len(lines)
+            if n < 2:
+                continue
+            fronts = self._front_points(lines, tau)
+            zf = fronts[:, 0] + 1j * fronts[:, 1]
+            s1 = np.array([sl.s for sl in lines])
+            ds = np.mod(np.roll(s1, -1) - s1, cont['length'])
+            gap = np.abs(np.roll(zf, -1) - zf)
+            # neighbours that stay far apart although launched (almost) at the same point straddle a
+            # dividing streamline (stagnation point): the swept region between them is not connected
+            split = (gap > self.maxlength) & (ds < self.split_ds * cont['length'])
+            launch = np.array([sl.z[0] for sl in lines])
+            if not split.any():
+                rings = [zf]
+            else:
+                # one ring per run of connected streamlines a..b: path a forward, front points,
+                # path b backward and the launch points back to a
+                rings = []
+                starts = (np.flatnonzero(split) + 1) % n
+                ends = np.roll(starts, -1)
+                for a, b in zip(starts, ends):
+                    idx = np.arange(a, a + np.mod(b - a - 1, n) + 1) % n
+                    pa = lines[idx[0]].path_until(tau)
+                    pb = lines[idx[-1]].path_until(tau)
+                    rings.append(np.concatenate([pa[:-1], zf[idx], pb[-2::-1], launch[idx[-2:0:-1]]]))
+            for ring in rings:
+                if len(ring) < 3:
+                    continue
+                g = make_valid(Polygon(np.column_stack([ring.real, ring.imag])))
+                pols.extend(p for p in getattr(g, 'geoms', [g]) if p.geom_type == 'Polygon' and p.area > 0)
         return unary_union(pols)
 
     def front_points(self, years: float) -> list:
@@ -701,13 +768,21 @@ class ColdfrontDGK:
         z = (np.broadcast_to(x, shape) + 1j * np.broadcast_to(y, shape)).ravel()
         out = np.full(z.shape, np.inf)
         injmask = self._eq > 0
+        region = unary_union([c['polygon'] for c in self.contours])
+        shapely.prepare(region)
+
+        def in_region(zz):
+            return shapely.contains_xy(region, zz.real, zz.imag)
+
         d = _seg_distance(z, self._ez1[injmask], self._ez2[injmask]).min(axis=1)
-        near = np.flatnonzero(d <= self.r0)
+        # inside the launch contour: radial filling close to the injector, at most tau0
+        near = np.flatnonzero(in_region(z) | (d <= self.r0))
         for i in near:
-            out[i] = self.contours[self._contour_index(z[i])]['tau0'] * (d[i] / self.r0) ** 2
-        far = np.flatnonzero(d > self.r0)
+            out[i] = self.contours[self._contour_index(z[i])]['tau0'] * min(1.0, (d[i] / self.r0) ** 2)
+        far = np.setdiff1d(np.arange(len(z)), near)
         if len(far):
-            status, tend, zend, _, _ = self._integrate(z[far], 0.0, -1.0, injmask, [self.tmax])
+            status, tend, zend, _, _ = self._integrate(z[far], 0.0, -1.0, injmask, [self.tmax],
+                                                       inside=in_region)
             for k in np.flatnonzero(status == 2):
                 out[far[k]] = tend[k] + self.contours[self._contour_index(zend[k])]['tau0']
         return out.reshape(shape) / self.sec_per_year
@@ -751,9 +826,10 @@ class ColdfrontDGK:
             geom = self.fronts[t]
             color = cmap(0.3 + 0.6 * (k + 1) / nt)
             for g in getattr(geom, 'geoms', [geom]):
-                xy = np.array(g.exterior.coords)
-                ax.fill(xy[:, 0], xy[:, 1], color=color, zorder=2)
-                ax.plot(xy[:, 0], xy[:, 1], color='black', linewidth=0.5, zorder=3)
+                if g.geom_type != 'Polygon' or g.is_empty:
+                    continue
+                ax.add_patch(patch_from_polygon(g, facecolor=color, edgecolor='black', linewidth=0.5,
+                                                zorder=2))
             ax.fill([], [], color=color, label=f"{t:g} years")
         for idx, (x0, y0, x1, y1) in enumerate(self.inj_lines):
             ax.plot([x0, x1], [y0, y1], color='blue', linewidth=1, marker='o', markersize=2,
