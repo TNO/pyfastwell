@@ -138,6 +138,11 @@ class Coldfront:
         """
         Simulates the cold front propagation in a reservoir flow grid.
 
+        Legacy method: the velocity is sampled on a regular grid and tracers on the initial injector
+        polygon are advected with Runge-Kutta (RK45) integration. The default cold front model is
+        :class:`pyfastwell.wellflow.coldfront_dgk.ColdfrontDGK` (streamline time-of-flight); this class
+        is kept for comparison (WellFastModel.run_coldfront(method='rk')).
+
         Parameters
         ----------
 
@@ -296,7 +301,7 @@ class Coldfront:
         Parameters
         ----------
 
-        filename_noext :  If provided, saves the plot to this filename (without extension), otherwise displays it.
+        filename_noext :  If provided, saves the plot to filename_noext + '_coldfront_rk.png', otherwise displays it.
 
         title : Title for the plot. If None, a default title is used.
 
@@ -351,7 +356,7 @@ class Coldfront:
             output_dir = os.path.dirname(filename_noext)
             if output_dir:
                 os.makedirs(output_dir, exist_ok=True)
-            plt.savefig(filename_noext + '_coldfront.png', dpi=300, bbox_inches='tight')
+            plt.savefig(filename_noext + '_coldfront_rk.png', dpi=300, bbox_inches='tight')
         else:
             plt.show()# Initial positions
         plt.close()

@@ -21,6 +21,7 @@ def main():
 
     trajectoryfile = 'inputBLT01/inputs_BLT01.yml'
 
+    #free_dist = {'k': {'dist': 'uniform', 'values': [50, 150]},
     free_dist = {'k': {'dist': 'uniform', 'values': [80, 120]},
                  'Lh': {'dist': 'uniform', 'values': [80, 2000]} }
 
@@ -40,7 +41,7 @@ def main():
 
     # for the median parameter values get the equivalent skin for Doubletcalc1D, plot the model
     L = locked_param['DY']
-    dia_inch = 8
+    dia_inch = 7
     rw = dia_inch * 0.0254 * 0.5
     skin_inj, skin_prd, ratio = model.fastmodel.getSkinFactors_dc1d(L, rw)
     print( f"for use in DC1D with L ={L} [m]  and diameter={dia_inch} [inch] Skin factors: inj {skin_inj}, prd {skin_prd}, ratio {ratio}")

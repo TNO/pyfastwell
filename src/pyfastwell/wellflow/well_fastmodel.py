@@ -4,6 +4,7 @@ import numpy as np
 
 from pyfastwell.plot.plotwells import plot_wells
 from pyfastwell.wellflow.coldfront import Coldfront
+from pyfastwell.wellflow.coldfront_dgk import ColdfrontDGK
 from pythermonomics.geothermal_economics import GeothermalEconomics
 import pywellgeo.well_data.water_properties as watprop
 from pywellgeo.well_data.names_constants import Constants
@@ -387,13 +388,19 @@ class WellFastModel:
 
 
     def run_coldfront(self, simyears: float, rockdens: float = 2700.0, rockcap: float = 1000.0, porosity: float = 0.21,
-                      loadhours=8760,  maxlength: float  = 20, gridrange: float = 2000,  ncell:int = 200) -> Coldfront:
+                      loadhours=8760,  maxlength: float  = 20, gridrange: float = 2000,  ncell:int = 200,
+                      method: str = 'dgk', times: Optional[list] = None,
+                      launch: str = 'hull') -> ColdfrontDGK | Coldfront:
         """
         Run the cold front model for the well model.
-        This method will create a Coldfront instance and run the cold front model for the specified number of years.
+        This method will create a cold front instance and run the cold front model for the specified number of years.
         The cold front model will use the well  injection temperature,
         salinity, rock density, rock heat capacity, porosity, and flow rate to calculate
         the cold front propagation in the reservoir. It does not take into thermal diffusivity in the reservoir and over and underburden layers.
+
+        By default (method='dgk') the cold front is traced with streamlines and thermal time-of-flight
+        (Datta-Gupta & King, 2007) in the analytic velocity field, see :class:`ColdfrontDGK`.
+        With method='rk' the legacy grid based Runge-Kutta tracer :class:`Coldfront` is used.
 
         Parameters
         ----------
@@ -407,24 +414,45 @@ class WellFastModel:
 
         loadhours : load hours
 
-        maxlength : Maximum length of the cold front in meters
+        maxlength : For 'dgk' the maximum distance in m between neighbouring front points,
+                    for 'rk' the maximum edge length in m of the initial injector polygon
 
-        gridrange : Range of the grid for the cold front model in meters
+        gridrange : Range of the grid for the cold front model in meters (only for 'rk')
 
-        ncell : Number of cells for the flow grid in the cold front model (in x and y direction)
+        ncell : Number of cells for the flow grid in the cold front model in x and y direction (only for 'rk')
+
+        method : 'dgk' (default, streamline time-of-flight) or 'rk' (grid based Runge-Kutta)
+
+        times : Times in years at which the cold front is stored (only for 'dgk'),
+                defaults to 5 equidistant times up to simyears
+
+        launch : Launch contour of the streamlines (only for 'dgk'): 'hull' (default) the convex hull
+                 around the injector legs, avoiding sharp drainage divides between multilateral legs,
+                 or 'buffer' a contour at 1 m around the injector legs
 
         Returns:
         -------
-        None
+        the cold front instance (also stored as self.coldfront)
 
         """
 
         flowrate = self.flowrate
+        salinity = self.economics.simresults.res_params.salinity
 
-        self.coldfront = Coldfront (wellres=self.wi_tno, flowrate=flowrate,
-                              tres=self.production_temperature, tinj=self.injection_temperature,
-                              salinity=self.economics.simresults.res_params.salinity,
-                              rockdens=rockdens, rockcap=rockcap, porosity=porosity, simyears=simyears, loadhours=loadhours, maxlength=maxlength, gridrange=gridrange, ncell=ncell)
+        if method == 'dgk':
+            self.coldfront = ColdfrontDGK.from_wellres(self.wi_tno, flowrate=flowrate,
+                                                       tinj=self.injection_temperature, salinity=salinity,
+                                                       rockdens=rockdens, rockcap=rockcap, porosity=porosity,
+                                                       simyears=simyears, times=times, loadhours=loadhours,
+                                                       maxlength=maxlength, launch=launch)
+        elif method == 'rk':
+            self.coldfront = Coldfront (wellres=self.wi_tno, flowrate=flowrate,
+                                  tres=self.production_temperature, tinj=self.injection_temperature,
+                                  salinity=salinity,
+                                  rockdens=rockdens, rockcap=rockcap, porosity=porosity, simyears=simyears, loadhours=loadhours, maxlength=maxlength, gridrange=gridrange, ncell=ncell)
+        else:
+            raise ValueError(f"Unknown cold front method '{method}', use 'dgk' or 'rk'")
+        return self.coldfront
 
 
     def plot_coldfront(self, outdir: Optional[str] = None, title: Optional[str]=None):
